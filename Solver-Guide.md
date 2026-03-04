@@ -12,6 +12,9 @@ This guide covers the available solvers, their characteristics, and how to choos
 | `projection` | Projection method for incompressible flow | Accurate pressure-velocity coupling |
 | `projection_optimized` | SIMD-optimized projection method | Production simulations |
 | `projection_omp` | OpenMP-parallelized projection | Multi-core production use |
+| `rk2` | RK2 (Heun's method) time integration | Second-order temporal accuracy |
+| `rk2_optimized` | SIMD-optimized RK2 | High-accuracy large grids |
+| `rk2_omp` | OpenMP-parallelized RK2 | High-accuracy multi-core |
 | `explicit_euler_gpu` | GPU-accelerated explicit Euler | Very large grids with NVIDIA GPU |
 | `projection_jacobi_gpu` | GPU-accelerated projection | High-performance simulations |
 
@@ -20,26 +23,27 @@ This guide covers the available solvers, their characteristics, and how to choos
 ### Using the Simulation API
 
 ```c
-#include "simulation_api.h"
+#include "cfd/api/simulation_api.h"
 
 // Option 1: Default solver (explicit_euler)
-SimulationData* sim = init_simulation(100, 100, 0.0, 1.0, 0.0, 1.0);
+simulation_data* sim = init_simulation(100, 100, 1,
+                                       0.0, 1.0, 0.0, 1.0, 0.0, 0.0);
 
 // Option 2: Specify solver at creation
-SimulationData* sim = init_simulation_with_solver(
-    100, 100, 0.0, 1.0, 0.0, 1.0,
-    SOLVER_TYPE_PROJECTION_OPTIMIZED
+simulation_data* sim = init_simulation_with_solver(
+    100, 100, 1, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+    NS_SOLVER_TYPE_PROJECTION_OPTIMIZED
 );
 
 // Option 3: Change solver at runtime
-simulation_set_solver_by_name(sim, SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED);
+simulation_set_solver_by_name(sim, NS_SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED);
 ```
 
 ### Listing Available Solvers
 
 ```c
-const char* solver_names[10];
-int count = simulation_list_solvers(solver_names, 10);
+const char* solver_names[16];
+int count = simulation_list_solvers(solver_names, 16);
 
 printf("Available solvers:\n");
 for (int i = 0; i < count; i++) {
@@ -50,34 +54,34 @@ for (int i = 0; i < count; i++) {
 ### Checking Solver Availability
 
 ```c
-if (simulation_has_solver(SOLVER_TYPE_EXPLICIT_EULER_GPU)) {
+if (simulation_has_solver(NS_SOLVER_TYPE_EXPLICIT_EULER_GPU)) {
     printf("GPU solver is available\n");
 }
 ```
 
 ## Solver Capabilities
 
-Each solver reports its capabilities through flags:
+Each solver reports its capabilities through bitflags:
 
 | Capability | Description |
 |------------|-------------|
-| `SOLVER_CAP_INCOMPRESSIBLE` | Supports incompressible flow |
-| `SOLVER_CAP_COMPRESSIBLE` | Supports compressible flow |
-| `SOLVER_CAP_TRANSIENT` | Supports transient (time-dependent) problems |
-| `SOLVER_CAP_STEADY_STATE` | Supports steady-state solutions |
-| `SOLVER_CAP_SIMD` | Uses SIMD (SSE/AVX) optimizations |
-| `SOLVER_CAP_PARALLEL` | Supports parallel execution (OpenMP) |
-| `SOLVER_CAP_GPU` | Uses GPU acceleration (CUDA) |
+| `NS_SOLVER_CAP_INCOMPRESSIBLE` | Supports incompressible flow |
+| `NS_SOLVER_CAP_COMPRESSIBLE` | Supports compressible flow |
+| `NS_SOLVER_CAP_TRANSIENT` | Supports transient (time-dependent) problems |
+| `NS_SOLVER_CAP_STEADY_STATE` | Supports steady-state solutions |
+| `NS_SOLVER_CAP_SIMD` | Uses SIMD (AVX2) optimizations |
+| `NS_SOLVER_CAP_PARALLEL` | Supports parallel execution (OpenMP) |
+| `NS_SOLVER_CAP_GPU` | Uses GPU acceleration (CUDA) |
 
 ### Querying Capabilities
 
 ```c
-Solver* solver = simulation_get_solver(sim);
+ns_solver_t* solver = simulation_get_solver(sim);
 
-if (solver->capabilities & SOLVER_CAP_SIMD) {
+if (solver->capabilities & NS_SOLVER_CAP_SIMD) {
     printf("Using SIMD optimizations\n");
 }
-if (solver->capabilities & SOLVER_CAP_GPU) {
+if (solver->capabilities & NS_SOLVER_CAP_GPU) {
     printf("Using GPU acceleration\n");
 }
 ```
@@ -89,50 +93,13 @@ After each step, you can retrieve performance statistics:
 ```c
 run_simulation_step(sim);
 
-const SolverStats* stats = simulation_get_stats(sim);
+const ns_solver_stats_t* stats = simulation_get_stats(sim);
 printf("Iterations: %d\n", stats->iterations);
 printf("Residual: %.2e\n", stats->residual);
 printf("Max velocity: %.4f\n", stats->max_velocity);
 printf("Max pressure: %.4f\n", stats->max_pressure);
 printf("CFL number: %.4f\n", stats->cfl_number);
 printf("Elapsed time: %.2f ms\n", stats->elapsed_time_ms);
-```
-
-## Direct Solver API
-
-For advanced use cases, you can use the solver interface directly:
-
-```c
-#include "solver_interface.h"
-
-// Create solver
-Solver* solver = solver_create(SOLVER_TYPE_EXPLICIT_EULER);
-
-// Create grid and flow field
-Grid* grid = grid_create(100, 50, 0.0, 2.0, 0.0, 1.0);
-grid_initialize_uniform(grid);
-
-FlowField* field = flow_field_create(100, 50);
-initialize_flow_field(field, grid);
-
-// Initialize solver parameters
-SolverParams params = solver_params_default();
-params.dt = 0.001;
-params.max_iter = 100;
-
-// Initialize solver
-solver_init(solver, grid, &params);
-
-// Run steps
-SolverStats stats = solver_stats_default();
-for (int step = 0; step < 100; step++) {
-    solver_step(solver, field, grid, &params, &stats);
-}
-
-// Cleanup
-solver_destroy(solver);
-flow_field_destroy(field);
-grid_destroy(grid);
 ```
 
 ## Choosing a Solver
@@ -144,8 +111,8 @@ Use `explicit_euler` - it's the simplest and easiest to understand.
 ### For Production (CPU)
 
 - **Small grids (< 200x200)**: `projection` or `explicit_euler`
-- **Medium grids (200x200 - 1000x1000)**: `projection_optimized` or `explicit_euler_optimized`
-- **Large grids with multi-core CPU**: `projection_omp` or `explicit_euler_omp`
+- **Medium grids (200x200 - 1000x1000)**: `projection_optimized` or `rk2_optimized`
+- **Large grids with multi-core CPU**: `projection_omp` or `rk2_omp`
 
 ### For High Performance (GPU)
 
@@ -153,22 +120,23 @@ Use `explicit_euler` - it's the simplest and easiest to understand.
 - Use `projection_jacobi_gpu` or `explicit_euler_gpu`
 - Best for grids larger than 500x500
 
-### Explicit Euler vs Projection
+### Solver Comparison
 
-| Aspect | Explicit Euler | Projection |
-|--------|----------------|------------|
-| Simplicity | Simpler | More complex |
-| Accuracy | Lower | Higher |
-| Stability | Conditional (CFL limited) | Better |
-| Pressure | Approximate | Exact divergence-free |
-| Speed | Faster per step | Slower per step |
+| Aspect | Explicit Euler | Projection | RK2 (Heun) |
+|--------|----------------|------------|-------------|
+| Simplicity | Simplest | More complex | Moderate |
+| Temporal order | 1st | 1st | 2nd |
+| Stability | CFL limited | Better | CFL limited |
+| Pressure | Approximate | Divergence-free | Approximate |
+| Speed per step | Fastest | Slowest | Moderate |
 
 ## Solver Parameters
 
 Default solver parameters can be customized:
 
 ```c
-SimulationData* sim = init_simulation(100, 100, 0.0, 1.0, 0.0, 1.0);
+simulation_data* sim = init_simulation(100, 100, 1,
+                                       0.0, 1.0, 0.0, 1.0, 0.0, 0.0);
 
 // Modify parameters
 sim->params.dt = 0.001;           // Time step
@@ -196,6 +164,7 @@ sim->params.tolerance = 1e-6;     // Convergence tolerance
 2. **Use appropriate grid size**: Larger grids benefit more from parallelization
 3. **Monitor CFL number**: Keep it below 1.0 for stability
 4. **Profile your simulation**: Use solver statistics to identify bottlenecks
+5. **Consider RK2 for accuracy**: When temporal accuracy matters, RK2 gives O(dt^2) convergence
 
 ## See Also
 

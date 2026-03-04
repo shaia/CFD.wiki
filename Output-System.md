@@ -4,13 +4,13 @@ The CFD library provides a flexible output system for saving simulation results 
 
 ## Output Types
 
-### VTK Outputs (3D Visualization)
+### VTK Outputs (Visualization)
 
 | Type | Description | File Format |
 |------|-------------|-------------|
 | `OUTPUT_VELOCITY_MAGNITUDE` | Scalar velocity magnitude field | `.vtk` |
-| `OUTPUT_VELOCITY` | Vector velocity field (u, v) | `.vtk` |
-| `OUTPUT_FULL_FIELD` | Complete flow field (u, v, p, rho, T) | `.vtk` |
+| `OUTPUT_VELOCITY` | Vector velocity field (u, v, w) | `.vtk` |
+| `OUTPUT_FULL_FIELD` | Complete flow field (u, v, w, p, rho, T) | `.vtk` |
 
 ### CSV Outputs (Data Analysis)
 
@@ -25,9 +25,10 @@ The CFD library provides a flexible output system for saving simulation results 
 ### Registering Outputs
 
 ```c
-#include "simulation_api.h"
+#include "cfd/api/simulation_api.h"
 
-SimulationData* sim = init_simulation(100, 100, 0.0, 1.0, 0.0, 1.0);
+simulation_data* sim = init_simulation(100, 100, 1,
+                                       0.0, 1.0, 0.0, 1.0, 0.0, 0.0);
 
 // Register VTK output every 10 steps
 simulation_register_output(sim, OUTPUT_VELOCITY_MAGNITUDE, 10, "velocity");
@@ -55,23 +56,22 @@ for (int step = 0; step < 100; step++) {
 Output files are organized in timestamped directories:
 
 ```
-artifacts/
-  output/
-    sim_100x100_20241208_143052/
-      velocity_000.vtk
-      velocity_010.vtk
-      velocity_020.vtk
-      timeseries.csv
-      statistics.csv
-      centerline_000.csv
-      centerline_010.csv
+output/
+  sim_100x100_20241208_143052/
+    velocity_000.vtk
+    velocity_010.vtk
+    velocity_020.vtk
+    timeseries.csv
+    statistics.csv
+    centerline_000.csv
+    centerline_010.csv
 ```
 
 ### Customizing Output Location
 
 ```c
-// Set base output directory (default: "../../artifacts")
-simulation_set_output_dir("/path/to/output");
+// Set base output directory
+simulation_set_output_dir(sim, "/path/to/output");
 
 // Set run name prefix (default: "sim")
 simulation_set_run_prefix(sim, "my_experiment");
@@ -97,7 +97,10 @@ simulation_register_output(sim, OUTPUT_FULL_FIELD, 100, "flow_field");
 ## CSV Data Export Example
 
 ```c
-SimulationData* sim = init_simulation(100, 50, 0.0, 2.0, 0.0, 1.0);
+#include "cfd/api/simulation_api.h"
+
+simulation_data* sim = init_simulation(100, 50, 1,
+                                       0.0, 2.0, 0.0, 1.0, 0.0, 0.0);
 simulation_set_run_prefix(sim, "csv_export");
 
 // Register all CSV outputs
@@ -112,11 +115,14 @@ for (int step = 0; step < 100; step++) {
     run_simulation_step(sim);
     simulation_write_outputs(sim, step);
 }
+
+free_simulation(sim);
 ```
 
 ### CSV File Contents
 
 **timeseries.csv** - Time history:
+
 ```csv
 step,time,dt,max_u,max_v,max_p,avg_u,avg_v,avg_p
 0,0.000000,0.001000,0.100000,0.050000,1.013250,0.025000,0.012500,1.000000
@@ -125,6 +131,7 @@ step,time,dt,max_u,max_v,max_p,avg_u,avg_v,avg_p
 ```
 
 **statistics.csv** - Detailed statistics:
+
 ```csv
 step,time,min_u,max_u,avg_u,min_v,max_v,avg_v,min_p,max_p,avg_p
 0,0.000000,-0.001000,0.100000,0.025000,-0.000500,0.050000,0.012500,0.999000,1.013250,1.000000
@@ -132,6 +139,7 @@ step,time,min_u,max_u,avg_u,min_v,max_v,avg_v,min_p,max_p,avg_p
 ```
 
 **centerline_NNN.csv** - Velocity/pressure profiles:
+
 ```csv
 x,u,v,p,rho,T
 0.010000,0.000000,0.000000,1.000000,1.000000,300.000000
@@ -216,10 +224,10 @@ simulation_register_output(sim, OUTPUT_VELOCITY, 20, "new_velocity");
 For advanced control, use the output registry directly:
 
 ```c
-#include "output_registry.h"
+#include "cfd/io/output_registry.h"
 
 // Get the output registry
-OutputRegistry* reg = sim->outputs;
+output_registry_t* reg = sim->outputs;
 
 // Check how many outputs are registered
 int count = output_registry_count(reg);
@@ -233,7 +241,7 @@ if (output_registry_has_type(reg, OUTPUT_VELOCITY_MAGNITUDE)) {
 ## Best Practices
 
 1. **Use appropriate intervals**: High-frequency output (every step) creates many files; use for CSV timeseries only
-2. **VTK for visualization**: Use VTK outputs for 3D visualization tools like ParaView
+2. **VTK for visualization**: Use VTK outputs for visualization tools like ParaView
 3. **CSV for analysis**: Use CSV outputs for plotting and data analysis
 4. **Set meaningful prefixes**: Use descriptive run prefixes to organize experiments
 5. **Clean up old outputs**: Periodically delete old output directories to save disk space

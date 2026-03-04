@@ -69,19 +69,19 @@ cd build
 ./basic_simulation
 ```
 
-Output files are created in `artifacts/output/`.
+Output files are created in `output/`.
 
 ## Your First Simulation
 
 Create a file `my_simulation.c`:
 
 ```c
-#include "simulation_api.h"
+#include "cfd/api/simulation_api.h"
 #include <stdio.h>
 
 int main() {
-    // Create a 50x50 grid on a 1x1 domain
-    SimulationData* sim = init_simulation(50, 50, 0.0, 1.0, 0.0, 1.0);
+    // Create a 50x50 grid on a 1x1 domain (nz=1 for 2D)
+    simulation_data* sim = init_simulation(50, 50, 1, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0);
 
     if (!sim) {
         printf("Failed to create simulation\n");
@@ -106,7 +106,7 @@ int main() {
     }
 
     printf("Simulation complete!\n");
-    printf("Output files in: artifacts/output/my_first_sim_*/\n");
+    printf("Output files in: output/my_first_sim_*/\n");
 
     free_simulation(sim);
     return 0;

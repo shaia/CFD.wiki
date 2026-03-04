@@ -7,26 +7,37 @@ This page provides a walkthrough of the example programs included with the CFD l
 | Example | Description | Key Features |
 |---------|-------------|--------------|
 | `minimal_example` | Simplest possible simulation | Basic API usage |
+| `minimal_example_3d` | Simplest 3D simulation | 3D grid setup |
 | `basic_simulation` | Standard simulation workflow | Output registration |
 | `solver_selection` | Comparing different solvers | Solver registry, runtime switching |
 | `csv_data_export` | CSV output for data analysis | All CSV output types |
 | `animated_flow_simulation` | Creating animations | High-frequency output, vortex setup |
+| `simple_animated_flow` | Simplified animation example | Quick animation setup |
 | `custom_boundary_conditions` | Flow around obstacles | Manual boundary conditions |
 | `custom_source_terms` | Adding energy sources | Source term modification |
 | `performance_comparison` | Benchmarking solvers | Performance measurement |
 | `runtime_comparison` | CPU vs GPU comparison | GPU acceleration |
+| `velocity_visualization` | Velocity field output | VTK velocity vectors |
+| `lid_driven_cavity` | Lid-driven cavity benchmark | Validation against Ghia data |
+| `lid_driven_cavity_direct` | Cavity using direct solver API | Low-level solver interface |
+| `poiseuille_stretched_grid` | Poiseuille flow on stretched grid | Non-uniform grid spacing |
+| `taylor_green_convergence` | Taylor-Green vortex convergence | Temporal accuracy verification |
+| `pulsatile_inlet_flow` | Time-varying inlet conditions | Time-dependent BCs |
+| `poisson_solver_tuning` | Poisson solver parameter tuning | Linear solver configuration |
+| `platform_diagnostics` | Hardware capability detection | CPU features, GPU availability |
 
 ## Minimal Example
 
 The simplest way to use the library:
 
 ```c
-#include "simulation_api.h"
+#include "cfd/api/simulation_api.h"
 #include <stdio.h>
 
 int main() {
-    // Initialize 50x25 grid on [0,1] x [0,0.5]
-    SimulationData* sim = init_simulation(50, 25, 0.0, 1.0, 0.0, 0.5);
+    // Initialize 50x25 2D grid on [0,1] x [0,0.5] (nz=1 for 2D)
+    simulation_data* sim = init_simulation(50, 25, 1,
+                                           0.0, 1.0, 0.0, 0.5, 0.0, 0.0);
 
     // Set run prefix for output organization
     simulation_set_run_prefix(sim, "minimal");
@@ -47,6 +58,7 @@ int main() {
 
 **Key points:**
 - `init_simulation()` creates grid, flow field, and default solver
+- Use `nz=1` and `zmin=0, zmax=0` for 2D simulations
 - `simulation_register_output()` sets up automatic file generation
 - `simulation_write_outputs()` writes files at registered intervals
 
@@ -55,22 +67,23 @@ int main() {
 A more complete simulation with progress reporting:
 
 ```c
-SimulationData* sim_data = init_simulation(100, 50, 0.0, 1.0, 0.0, 0.5);
-simulation_set_run_prefix(sim_data, "basic_sim");
+simulation_data* sim = init_simulation(100, 50, 1,
+                                       0.0, 1.0, 0.0, 0.5, 0.0, 0.0);
+simulation_set_run_prefix(sim, "basic_sim");
 
 // Output every 100 steps
-simulation_register_output(sim_data, OUTPUT_VELOCITY_MAGNITUDE, 100, NULL);
+simulation_register_output(sim, OUTPUT_VELOCITY_MAGNITUDE, 100, NULL);
 
-for (int iter = 0; iter < sim_data->params.max_iter; iter++) {
-    run_simulation_step(sim_data);
-    simulation_write_outputs(sim_data, iter);
+for (int iter = 0; iter < sim->params.max_iter; iter++) {
+    run_simulation_step(sim);
+    simulation_write_outputs(sim, iter);
 
     if (iter % 100 == 0) {
         printf("Iteration %d: Output written\n", iter);
     }
 }
 
-free_simulation(sim_data);
+free_simulation(sim);
 ```
 
 ## Solver Selection
@@ -80,8 +93,8 @@ Demonstrates the pluggable solver architecture:
 ### Listing Available Solvers
 
 ```c
-const char* solver_names[10];
-int num_solvers = simulation_list_solvers(solver_names, 10);
+const char* solver_names[16];
+int num_solvers = simulation_list_solvers(solver_names, 16);
 
 printf("Available solvers (%d):\n", num_solvers);
 for (int i = 0; i < num_solvers; i++) {
@@ -92,16 +105,17 @@ for (int i = 0; i < num_solvers; i++) {
 ### Creating with Specific Solver
 
 ```c
-SimulationData* sim = init_simulation_with_solver(
-    100, 50, 0.0, 2.0, 0.0, 1.0,
-    SOLVER_TYPE_PROJECTION_OPTIMIZED
+simulation_data* sim = init_simulation_with_solver(
+    100, 50, 1, 0.0, 2.0, 0.0, 1.0, 0.0, 0.0,
+    NS_SOLVER_TYPE_PROJECTION_OPTIMIZED
 );
 ```
 
 ### Switching Solvers at Runtime
 
 ```c
-SimulationData* sim = init_simulation(100, 50, 0.0, 2.0, 0.0, 1.0);
+simulation_data* sim = init_simulation(100, 50, 1,
+                                       0.0, 2.0, 0.0, 1.0, 0.0, 0.0);
 
 // Run with default solver
 for (int step = 0; step < 10; step++) {
@@ -109,7 +123,7 @@ for (int step = 0; step < 10; step++) {
 }
 
 // Switch to optimized solver
-simulation_set_solver_by_name(sim, SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED);
+simulation_set_solver_by_name(sim, NS_SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED);
 
 // Continue with new solver
 for (int step = 10; step < 20; step++) {
@@ -122,7 +136,7 @@ for (int step = 10; step < 20; step++) {
 ```c
 run_simulation_step(sim);
 
-const SolverStats* stats = simulation_get_stats(sim);
+const ns_solver_stats_t* stats = simulation_get_stats(sim);
 printf("Max velocity: %.4f\n", stats->max_velocity);
 printf("Max pressure: %.4f\n", stats->max_pressure);
 printf("Elapsed time: %.2f ms\n", stats->elapsed_time_ms);
@@ -133,7 +147,8 @@ printf("Elapsed time: %.2f ms\n", stats->elapsed_time_ms);
 Shows all CSV output types:
 
 ```c
-SimulationData* sim = init_simulation(100, 50, 0.0, 2.0, 0.0, 1.0);
+simulation_data* sim = init_simulation(100, 50, 1,
+                                       0.0, 2.0, 0.0, 1.0, 0.0, 0.0);
 simulation_set_run_prefix(sim, "csv_export");
 
 // Time series - global quantities every step
@@ -152,6 +167,8 @@ for (int step = 0; step < 100; step++) {
     run_simulation_step(sim);
     simulation_write_outputs(sim, step);
 }
+
+free_simulation(sim);
 ```
 
 **Generated files:**
@@ -164,7 +181,8 @@ for (int step = 0; step < 100; step++) {
 Creates smooth animations with vortex initial conditions:
 
 ```c
-SimulationData* sim = init_simulation(80, 40, 0.0, 4.0, 0.0, 2.0);
+simulation_data* sim = init_simulation(80, 40, 1,
+                                       0.0, 4.0, 0.0, 2.0, 0.0, 0.0);
 simulation_set_run_prefix(sim, "animated_flow");
 
 // Output every 5 steps for smooth animation
@@ -172,14 +190,14 @@ simulation_register_output(sim, OUTPUT_FULL_FIELD, 5, "flow_field");
 simulation_register_output(sim, OUTPUT_VELOCITY, 5, "velocity_vectors");
 
 // Setup vortex initial conditions
-FlowField* field = sim->field;
-Grid* grid = sim->grid;
+flow_field* field = sim->field;
+grid* g = sim->grid;
 
 for (size_t j = 0; j < field->ny; j++) {
     for (size_t i = 0; i < field->nx; i++) {
         size_t idx = j * field->nx + i;
-        double x = grid->x[i];
-        double y = grid->y[j];
+        double x = g->x[i];
+        double y = g->y[j];
 
         // Create vortex at (1.0, 1.0)
         double r = sqrt((x - 1.0)*(x - 1.0) + (y - 1.0)*(y - 1.0));
@@ -197,53 +215,8 @@ for (int step = 0; step < 200; step++) {
     run_simulation_step(sim);
     simulation_write_outputs(sim, step);
 }
-```
 
-## Custom Boundary Conditions
-
-Flow around a cylinder with custom BCs:
-
-```c
-// Setup cylinder obstacle
-void setup_cylinder_flow(FlowField* field, Grid* grid) {
-    double cx = (grid->xmax + grid->xmin) / 2.0;
-    double cy = (grid->ymax + grid->ymin) / 2.0;
-    double radius = 0.05;
-
-    for (size_t j = 0; j < field->ny; j++) {
-        for (size_t i = 0; i < field->nx; i++) {
-            double x = grid->xmin + i * (grid->xmax - grid->xmin) / (field->nx - 1);
-            double y = grid->ymin + j * (grid->ymax - grid->ymin) / (field->ny - 1);
-
-            double dist = sqrt((x - cx)*(x - cx) + (y - cy)*(y - cy));
-
-            if (dist < radius) {
-                size_t idx = j * field->nx + i;
-                // No-slip condition inside cylinder
-                field->u[idx] = 0.0;
-                field->v[idx] = 0.0;
-            }
-        }
-    }
-}
-
-// Apply inlet/outlet boundary conditions
-void apply_inlet_outlet_bc(FlowField* field) {
-    // Inlet (left): fixed velocity
-    for (size_t j = 0; j < field->ny; j++) {
-        size_t idx = j * field->nx;
-        field->u[idx] = 1.0;
-        field->v[idx] = 0.0;
-    }
-
-    // Outlet (right): zero gradient
-    for (size_t j = 0; j < field->ny; j++) {
-        size_t idx_out = j * field->nx + (field->nx - 1);
-        size_t idx_in = j * field->nx + (field->nx - 2);
-        field->u[idx_out] = field->u[idx_in];
-        field->v[idx_out] = field->v[idx_in];
-    }
-}
+free_simulation(sim);
 ```
 
 ## Performance Comparison
@@ -253,8 +226,8 @@ Benchmarking different solvers:
 ```c
 void benchmark_solver(const char* name, const char* type,
                       size_t nx, size_t ny, int iterations) {
-    SimulationData* sim = init_simulation_with_solver(
-        nx, ny, 0.0, 1.0, 0.0, 0.5, type);
+    simulation_data* sim = init_simulation_with_solver(
+        nx, ny, 1, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, type);
 
     clock_t start = clock();
 
@@ -275,50 +248,14 @@ int main() {
     size_t nx = 200, ny = 100;
     int iterations = 500;
 
-    benchmark_solver("Basic", SOLVER_TYPE_EXPLICIT_EULER, nx, ny, iterations);
-    benchmark_solver("Optimized", SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED, nx, ny, iterations);
-    benchmark_solver("OpenMP", SOLVER_TYPE_EXPLICIT_EULER_OMP, nx, ny, iterations);
-    benchmark_solver("Projection", SOLVER_TYPE_PROJECTION, nx, ny, iterations);
+    benchmark_solver("Basic", NS_SOLVER_TYPE_EXPLICIT_EULER, nx, ny, iterations);
+    benchmark_solver("Optimized", NS_SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED, nx, ny, iterations);
+    benchmark_solver("OpenMP", NS_SOLVER_TYPE_EXPLICIT_EULER_OMP, nx, ny, iterations);
+    benchmark_solver("Projection", NS_SOLVER_TYPE_PROJECTION, nx, ny, iterations);
+    benchmark_solver("RK2", NS_SOLVER_TYPE_RK2, nx, ny, iterations);
 
     return 0;
 }
-```
-
-## Direct Solver API
-
-For advanced users who need more control:
-
-```c
-#include "solver_interface.h"
-
-// Create solver directly
-Solver* solver = solver_create(SOLVER_TYPE_EXPLICIT_EULER);
-
-// Create grid and flow field manually
-Grid* grid = grid_create(100, 50, 0.0, 2.0, 0.0, 1.0);
-grid_initialize_uniform(grid);
-
-FlowField* field = flow_field_create(100, 50);
-initialize_flow_field(field, grid);
-
-// Setup parameters
-SolverParams params = solver_params_default();
-params.dt = 0.005;
-params.max_iter = 1;
-
-// Initialize solver
-solver_init(solver, grid, &params);
-
-// Run directly
-SolverStats stats = solver_stats_default();
-for (int step = 0; step < 100; step++) {
-    solver_step(solver, field, grid, &params, &stats);
-}
-
-// Cleanup
-solver_destroy(solver);
-flow_field_destroy(field);
-grid_destroy(grid);
 ```
 
 ## Building and Running Examples
@@ -331,15 +268,17 @@ cd build/Release
 ./minimal_example.exe
 ./basic_simulation.exe
 ./solver_selection.exe
+./lid_driven_cavity.exe 32        # Requires grid size argument
+./lid_driven_cavity_direct.exe 32
 
 # Linux/macOS
 cd build
 ./minimal_example
 ./basic_simulation
-./solver_selection
+./lid_driven_cavity 32
 ```
 
-Output files are created in `artifacts/output/`.
+Output files are created in `output/`.
 
 ## See Also
 
