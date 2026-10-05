@@ -61,11 +61,9 @@ simulation_set_solver_by_name(sim, NS_SOLVER_TYPE_EXPLICIT_EULER_OPTIMIZED);
 const char* solver_names[16];
 int count = simulation_list_solvers(solver_names, 16);
 
-printf("Listed solvers:
-");
+printf("Listed solvers:\n");
 for (int i = 0; i < count; i++) {
-    printf("  - %s
-", solver_names[i]);
+    printf("  - %s\n", solver_names[i]);
 }
 ```
 
@@ -80,12 +78,10 @@ int n = cfd_registry_list(sim->registry, names, 32);
 
 ```c
 if (cfd_registry_has(sim->registry, NS_SOLVER_TYPE_RK4_GPU)) {
-    printf("GPU solver is registered
-");
+    printf("GPU solver is registered\n");
 }
 if (cfd_backend_is_available(NS_SOLVER_BACKEND_SIMD)) {
-    printf("AVX2 solvers can run
-");
+    printf("AVX2 solvers can run\n");
 }
 ```
 
