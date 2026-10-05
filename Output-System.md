@@ -1,6 +1,6 @@
 # Output System
 
-The CFD library provides a flexible output system for saving simulation results in VTK and CSV formats.
+The CFD library provides a flexible output system for saving simulation results in VTK and CSV formats, and binary checkpoints for restarting a run.
 
 ## Output Types
 
@@ -10,15 +10,15 @@ The CFD library provides a flexible output system for saving simulation results 
 |------|-------------|-------------|
 | `OUTPUT_VELOCITY_MAGNITUDE` | Scalar velocity magnitude field | `.vtk` |
 | `OUTPUT_VELOCITY` | Vector velocity field (u, v, w) | `.vtk` |
-| `OUTPUT_FULL_FIELD` | Complete flow field (u, v, w, p, rho, T) | `.vtk` |
+| `OUTPUT_FULL_FIELD` | Complete flow field (velocity vector, pressure, density, temperature, plus the turbulence fields `turbulent_kinetic_energy`, `dissipation_rate`, `nu_tilde`, `turbulent_viscosity`; zero when no turbulence model is active) | `.vtk` |
 
 ### CSV Outputs (Data Analysis)
 
 | Type | Description | Columns |
 |------|-------------|---------|
-| `OUTPUT_CSV_TIMESERIES` | Time history of global quantities | step, time, dt, max_u, max_v, max_p, avg_u, avg_v, avg_p |
-| `OUTPUT_CSV_STATISTICS` | Detailed statistics per step | step, time, min/max/avg for all fields |
-| `OUTPUT_CSV_CENTERLINE` | Profile along domain center | x, u, v, p, rho, T |
+| `OUTPUT_CSV_TIMESERIES` | Time history of global quantities | step, time, dt, max/avg of u, v, w, p, velocity magnitude, solver iterations, residual, elapsed_ms |
+| `OUTPUT_CSV_STATISTICS` | Detailed statistics per step | step, time, min/max/avg for u, v, w, p, rho, T, velocity magnitude |
+| `OUTPUT_CSV_CENTERLINE` | Profile along the horizontal domain center | x, u, v, w, p, rho, T, turb_k, turb_eps, nu_t, vel_mag |
 
 ## Basic Usage
 
@@ -53,31 +53,32 @@ for (int step = 0; step < 100; step++) {
 
 ## Output Directory Structure
 
-Output files are organized in timestamped directories:
+Output files are organized in timestamped directories of the form `<base>/output/<prefix>_<nx>x<ny>_<YYYYMMDD>_<HHMMSS>/`. The default base is `../../artifacts`, resolved against the working directory the program runs from (running from `build/Release` writes to `<repo>/artifacts/output/`):
 
 ```
-output/
-  sim_100x100_20241208_143052/
-    velocity_000.vtk
-    velocity_010.vtk
-    velocity_020.vtk
-    timeseries.csv
-    statistics.csv
-    centerline_000.csv
-    centerline_010.csv
+artifacts/
+  output/
+    sim_100x100_20241208_143052/
+      velocity_000.vtk
+      velocity_010.vtk
+      velocity_020.vtk
+      timeseries.csv
+      statistics.csv
+      centerline_000.csv
+      centerline_010.csv
 ```
 
 ### Customizing Output Location
 
 ```c
-// Set base output directory
-simulation_set_output_dir(sim, "/path/to/output");
+// Set base output directory (default: "../../artifacts")
+simulation_set_output_dir(sim, "/path/to/base");
 
 // Set run name prefix (default: "sim")
 simulation_set_run_prefix(sim, "my_experiment");
 ```
 
-This creates: `/path/to/output/my_experiment_NxM_YYYYMMDD_HHMMSS/`
+This creates: `/path/to/base/output/my_experiment_NxM_YYYYMMDD_HHMMSS/`. The library adds the `output/` level itself, so a base of `output` nests as `output/output/<run>`.
 
 ## Output Intervals
 
@@ -124,27 +125,21 @@ free_simulation(sim);
 **timeseries.csv** - Time history:
 
 ```csv
-step,time,dt,max_u,max_v,max_p,avg_u,avg_v,avg_p
-0,0.000000,0.001000,0.100000,0.050000,1.013250,0.025000,0.012500,1.000000
-1,0.001000,0.001000,0.099500,0.049750,1.013248,0.024875,0.012438,0.999995
-...
+step,time,dt,max_u,max_v,max_w,max_p,avg_u,avg_v,avg_w,avg_p,max_vel_mag,avg_vel_mag,iterations,residual,elapsed_ms
 ```
+
+One row per written step, with the values in `%.6e` format.
 
 **statistics.csv** - Detailed statistics:
 
 ```csv
-step,time,min_u,max_u,avg_u,min_v,max_v,avg_v,min_p,max_p,avg_p
-0,0.000000,-0.001000,0.100000,0.025000,-0.000500,0.050000,0.012500,0.999000,1.013250,1.000000
-...
+step,time,min_u,max_u,avg_u,min_v,max_v,avg_v,min_w,max_w,avg_w,min_p,max_p,avg_p,min_rho,max_rho,avg_rho,min_T,max_T,avg_T,min_vel_mag,max_vel_mag,avg_vel_mag
 ```
 
-**centerline_NNN.csv** - Velocity/pressure profiles:
+**centerline_NNN.csv** - Velocity/pressure profiles along x at the middle row:
 
 ```csv
-x,u,v,p,rho,T
-0.010000,0.000000,0.000000,1.000000,1.000000,300.000000
-0.030000,0.005000,0.002500,0.999990,1.000000,300.000000
-...
+x,u,v,w,p,rho,T,turb_k,turb_eps,nu_t,vel_mag
 ```
 
 ## Visualizing VTK Files
@@ -219,15 +214,37 @@ simulation_clear_outputs(sim);
 simulation_register_output(sim, OUTPUT_VELOCITY, 20, "new_velocity");
 ```
 
+## Checkpoint and Restart
+
+A checkpoint is a portable, versioned binary file (`.cfdchk`) holding everything needed to resume a run from a step boundary: the grid, the flow field (including the turbulence fields), the solver parameters (turbulence model, pressure solver, convection and viscous schemes, thermal and turbulence boundary conditions), the accumulated simulation time, and the active solver's name. Values are little-endian with a CRC32 trailer, so a truncated or corrupted file is rejected on load.
+
+```c
+#include "cfd/api/simulation_api.h"
+
+// Save the complete state
+cfd_status_t status = save_simulation_checkpoint(sim, "run.cfdchk");
+
+// Resume in a fresh simulation (free it with free_simulation)
+simulation_data* resumed = load_simulation_from_checkpoint("run.cfdchk");
+
+// Or restore into an existing simulation
+status = restore_simulation_checkpoint(sim, "run.cfdchk");
+```
+
+Function pointers cannot be serialized: custom `source_func` and `heat_source_func` callbacks, their contexts, the learned turbulence closure, and turbulence BC segment profiles are not stored. `restore_simulation_checkpoint()` keeps the ones already set on `sim`; `load_simulation_from_checkpoint()` leaves them `NULL`, so re-supply them on the returned simulation. Solver scratch buffers are not stored either; they are rebuilt from the field when the solver is recreated by name.
+
+The lower-level `cfd_checkpoint_write()` and `cfd_checkpoint_read()` in `cfd/io/checkpoint.h` work on a grid, field and parameters directly. The `steady_flow_multigrid` example saves a checkpoint mid-run and restarts from it.
+
 ## Output Registry API
 
 For advanced control, use the output registry directly:
 
 ```c
 #include "cfd/io/output_registry.h"
+#include <stdio.h>
 
 // Get the output registry
-output_registry_t* reg = sim->outputs;
+output_registry* reg = sim->outputs;
 
 // Check how many outputs are registered
 int count = output_registry_count(reg);

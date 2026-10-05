@@ -18,13 +18,18 @@ This page provides a walkthrough of the example programs included with the CFD l
 | `performance_comparison` | Benchmarking solvers | Performance measurement |
 | `runtime_comparison` | CPU vs GPU comparison | GPU acceleration |
 | `velocity_visualization` | Velocity field output | VTK velocity vectors |
-| `lid_driven_cavity` | Lid-driven cavity benchmark | Validation against Ghia data |
-| `lid_driven_cavity_direct` | Cavity using direct solver API | Low-level solver interface |
-| `poiseuille_stretched_grid` | Poiseuille flow on stretched grid | Non-uniform grid spacing |
-| `taylor_green_convergence` | Taylor-Green vortex convergence | Temporal accuracy verification |
+| `lid_driven_cavity` | Lid-driven cavity benchmark | Simulation API, Dirichlet BCs, Reynolds number from the command line |
+| `lid_driven_cavity_direct` | Cavity using direct solver API | Low-level solver interface, optional upwind convection |
+| `poiseuille_stretched_grid` | Poiseuille flow, uniform vs. stretched grid | `grid_initialize_stretched`, inlet/outlet BCs, error against the analytical profile |
+| `taylor_green_convergence` | Taylor-Green vortex decay | Periodic BCs, analytical comparison across solvers and grid sizes |
 | `pulsatile_inlet_flow` | Time-varying inlet conditions | Time-dependent BCs |
 | `poisson_solver_tuning` | Poisson solver parameter tuning | Linear solver configuration |
 | `platform_diagnostics` | Hardware capability detection | CPU features, GPU availability |
+| `turbulent_channel` | Turbulent channel flow at Re_tau = 395 | RANS model (k-epsilon or Spalart-Allmaras), wall functions, log-law comparison |
+| `natural_convection` | Heated cavity (de Vahl Davis benchmark) | Energy equation, Boussinesq buoyancy, thermal BCs |
+| `steady_flow_multigrid` | Cavity to steady state with multigrid | Multigrid pressure solve, checkpoint/restart |
+| `pressure_driven_channel` | Poiseuille flow driven by a pressure difference | Pressure BCs, implicit viscous time stepping |
+| `sor_omega_sweep` | SOR relaxation-factor sweep | `params.sor.omega`, CSV output |
 
 ## Minimal Example
 
@@ -67,9 +72,15 @@ int main() {
 A more complete simulation with progress reporting:
 
 ```c
+#include "cfd/api/simulation_api.h"
+#include <stdio.h>
+
 simulation_data* sim = init_simulation(100, 50, 1,
                                        0.0, 1.0, 0.0, 0.5, 0.0, 0.0);
 simulation_set_run_prefix(sim, "basic_sim");
+
+// init_simulation() sets params.max_iter to 1; set the number of steps to run
+sim->params.max_iter = 1000;
 
 // Output every 100 steps
 simulation_register_output(sim, OUTPUT_VELOCITY_MAGNITUDE, 100, NULL);
@@ -96,11 +107,13 @@ Demonstrates the pluggable solver architecture:
 const char* solver_names[16];
 int num_solvers = simulation_list_solvers(solver_names, 16);
 
-printf("Available solvers (%d):\n", num_solvers);
+printf("Listed solvers (%d):\n", num_solvers);
 for (int i = 0; i < num_solvers; i++) {
     printf("  %d. %s\n", i + 1, solver_names[i]);
 }
 ```
+
+The list is fixed: it holds the Euler and projection solvers (plus their `_omp` variants when built with OpenMP) and omits RK2 and RK4. Any name registered in `sim->registry` can still be selected.
 
 ### Creating with Specific Solver
 
@@ -109,6 +122,10 @@ simulation_data* sim = init_simulation_with_solver(
     100, 50, 1, 0.0, 2.0, 0.0, 1.0, 0.0, 0.0,
     NS_SOLVER_TYPE_PROJECTION_OPTIMIZED
 );
+if (!sim) {
+    // e.g. no AVX2: *_optimized solvers fail at init (CFD_ERROR_UNSUPPORTED);
+    // cfd_get_last_error() gives the reason
+}
 ```
 
 ### Switching Solvers at Runtime
@@ -174,13 +191,16 @@ free_simulation(sim);
 **Generated files:**
 - `timeseries.csv`: 100 rows with step, time, max_u, max_v, etc.
 - `statistics.csv`: 20 rows with min/max/avg for all fields
-- `centerline_NNN.csv`: 10 files with x, u, v, p, rho, T columns
+- `centerline_NNN.csv`: 10 files with x, u, v, w, p, rho, T, turbulence and velocity-magnitude columns
 
 ## Animated Flow Simulation
 
 Creates smooth animations with vortex initial conditions:
 
 ```c
+#include "cfd/api/simulation_api.h"
+#include <math.h>
+
 simulation_data* sim = init_simulation(80, 40, 1,
                                        0.0, 4.0, 0.0, 2.0, 0.0, 0.0);
 simulation_set_run_prefix(sim, "animated_flow");
@@ -224,10 +244,18 @@ free_simulation(sim);
 Benchmarking different solvers:
 
 ```c
+#include "cfd/api/simulation_api.h"
+#include <stdio.h>
+#include <time.h>
+
 void benchmark_solver(const char* name, const char* type,
                       size_t nx, size_t ny, int iterations) {
     simulation_data* sim = init_simulation_with_solver(
         nx, ny, 1, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, type);
+    if (!sim) {
+        printf("%s: unavailable in this build\n", name);
+        return;
+    }
 
     clock_t start = clock();
 
@@ -258,6 +286,41 @@ int main() {
 }
 ```
 
+## Turbulent Channel Flow
+
+`turbulent_channel` runs RANS channel flow at Re_tau = 395 with the direct solver API: periodic in x, wall-function walls at the bottom and top, driven by a constant body force. The turbulence setup is three parameters plus an initial condition:
+
+```c
+#include "cfd/solvers/navier_stokes_solver.h"
+#include "cfd/solvers/turbulence_solver.h"
+
+ns_solver_params_t params = ns_solver_params_default();
+params.turb_model = TURB_MODEL_K_EPSILON;   // or TURB_MODEL_SPALART_ALLMARAS
+params.turb_bc.bottom = BC_TYPE_NOSLIP;     // wall-function wall
+params.turb_bc.top = BC_TYPE_NOSLIP;        // left/right stay periodic
+params.turb_bc.wall_law = NS_WALL_LAW_LOG;  // or NS_WALL_LAW_SPALDING
+
+// Seed k, epsilon and nu_tilde before the first step
+turbulence_init_uniform(field, &params, k0, eps0, nu_tilde0);
+```
+
+It then marches to steady state and prints u+ against the log law. Models are chosen on the command line (`turbulent_channel [ke|sa] [log|spalding]`), and the final VTK file includes the `k`, `epsilon`, `nu_tilde` and `nu_t` fields.
+
+## Multigrid and Checkpoint/Restart
+
+`steady_flow_multigrid` times a lid-driven cavity with the default CG pressure solve against multigrid, runs it to steady state, saves a checkpoint partway, and checks that a restarted run finishes where the uninterrupted one does:
+
+```c
+simulation_data* sim = init_simulation_with_solver(
+    129, 129, 1, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, NS_SOLVER_TYPE_PROJECTION);
+sim->params.pressure_solver = NS_PRESSURE_SOLVER_MULTIGRID;  // needs 2^k+1 points per side
+
+// ... run steps ...
+
+save_simulation_checkpoint(sim, "cavity.cfdchk");
+simulation_data* restarted = load_simulation_from_checkpoint("cavity.cfdchk");
+```
+
 ## Building and Running Examples
 
 After building the library:
@@ -268,17 +331,20 @@ cd build/Release
 ./minimal_example.exe
 ./basic_simulation.exe
 ./solver_selection.exe
-./lid_driven_cavity.exe 32        # Requires grid size argument
-./lid_driven_cavity_direct.exe 32
+./lid_driven_cavity.exe 400        # optional Reynolds number (default 100)
+./lid_driven_cavity_direct.exe 400 upwind
+./turbulent_channel.exe ke log
+./natural_convection.exe 1000 41   # Rayleigh number, grid points per side
 
 # Linux/macOS
 cd build
 ./minimal_example
 ./basic_simulation
-./lid_driven_cavity 32
+./lid_driven_cavity 400
+./steady_flow_multigrid 129 100    # grid points per side (2^k+1), Reynolds number
 ```
 
-Output files are created in `output/`.
+Examples that use the simulation API write under `../../artifacts/output/` relative to the directory you run from; see [Output System](Output-System). Run `./build.sh run` (Linux/macOS) to run every built example with its default arguments. Each example documents its arguments in the comment at the top of its source file.
 
 ## See Also
 

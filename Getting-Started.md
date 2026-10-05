@@ -8,7 +8,9 @@ This guide will help you build the CFD library and run your first simulation.
 - **C Compiler**: GCC, Clang, or MSVC
 - **Build system**: Make, Ninja, or Visual Studio
 - **Optional**: CUDA Toolkit (for GPU acceleration)
-- **Optional**: Python 3.x (for visualization scripts)
+- **Optional**: OpenMP (for the `*_omp` solvers; usually bundled with the compiler)
+- **Optional**: ParaView or VisIt (for viewing VTK output)
+- **Optional**: Python 3 with numpy (only for the `.cfdnn` model exporter in `tools/cfdnn`)
 
 ## Building
 
@@ -19,13 +21,13 @@ This guide will help you build the CFD library and run your first simulation.
 git clone https://github.com/shaia/CFD.git
 cd CFD
 
-# Build (CPU only)
+# Build (CPU only, Debug by default; CMAKE_BUILD_TYPE=Release for an optimized build)
 ./build.sh build
 
 # Build with tests
 ./build.sh build-tests
 
-# Run tests
+# Run the fast test subset ("./build.sh test all" adds the long validation tests)
 ./build.sh test
 ```
 
@@ -36,6 +38,8 @@ mkdir build && cd build
 cmake ..
 cmake --build . --config Release
 ```
+
+A plain `cmake` configure builds both the examples and the tests. `./build.sh build` turns the tests off.
 
 ### Build with GPU Support
 
@@ -49,9 +53,12 @@ cmake --build build --config Release
 | Option | Default | Description |
 |--------|---------|-------------|
 | `CFD_ENABLE_CUDA` | OFF | Enable CUDA GPU acceleration |
-| `BUILD_TESTS` | OFF | Build test executables |
+| `CFD_ENABLE_AVX2` | OFF | Compile the AVX2 kernels; required by the `*_optimized` Navier-Stokes solvers |
+| `BUILD_EXAMPLES` | ON | Build example programs |
+| `BUILD_TESTS` | ON | Build test executables |
 | `BUILD_DOCS` | OFF | Build Doxygen documentation |
-| `CFD_CUDA_ARCHITECTURES` | 60;70;75;80;86;89;90 | Target GPU architectures |
+| `CFD_CUDA_ARCHITECTURES` | 75;80;86;89;90 | Target GPU architectures |
+| `CAVITY_FULL_VALIDATION` | OFF | Enable the expensive 129x129 cavity validation test |
 
 ## Running Examples
 
@@ -69,7 +76,7 @@ cd build
 ./basic_simulation
 ```
 
-Output files are created in `output/`.
+Output files are created under `../../artifacts/output/`, resolved against the directory you run from (running from `build/Release` writes to `<repo>/artifacts/output/`). Each run gets its own `<prefix>_<nx>x<ny>_<timestamp>/` directory; see [Output System](Output-System).
 
 ## Your First Simulation
 
@@ -106,7 +113,7 @@ int main() {
     }
 
     printf("Simulation complete!\n");
-    printf("Output files in: output/my_first_sim_*/\n");
+    printf("Output files in: ../../artifacts/output/my_first_sim_*/\n");
 
     free_simulation(sim);
     return 0;
@@ -138,14 +145,10 @@ cmake --build build
 
 ### With Python
 
+The repository ships no plotting scripts. Read the VTK and CSV files with your own code; [Output System](Output-System) has `vtk` and `pandas` examples.
+
 ```bash
-pip install matplotlib numpy
-
-# Simple visualization
-python visualization/simple_viz.py
-
-# Advanced visualization
-python visualization/visualize_cfd.py
+pip install matplotlib numpy pandas
 ```
 
 ## Next Steps
